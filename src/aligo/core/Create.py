@@ -278,27 +278,37 @@ class Create(BaseAligo):
             return 'mov'
         raise ValueError(f'不支持的 livp 流文件格式: {file_path}')
 
-    def _get_stream_info(self, file_path: str) -> UploadStreamInfo:
-        """计算单个流(heic/jpeg/mov)的 streams_info 信息"""
+    def _get_stream_info(self, file_path: str, pre_hash_only: bool = False) -> UploadStreamInfo:
+        """计算单个流(heic/jpeg/mov)的 streams_info 信息
+
+        :param pre_hash_only: 为 True 时仅计算 pre_hash (秒传预检阶段), 为 False 时计算完整 content_hash 和 proof_code
+        """
         file_size = os.path.getsize(file_path)
 
-        content_hash = hashlib.sha1()
         pre_hash = hashlib.sha1()
         with open(file_path, 'rb') as f:
             pre_hash.update(f.read(1024))
-            f.seek(0)
+        pre_hash = pre_hash.hexdigest()
+
+        if pre_hash_only:
+            return UploadStreamInfo(
+                pre_hash=pre_hash,
+                size=file_size,
+                part_info_list=self._get_part_info_list(file_size)
+            )
+
+        content_hash = hashlib.sha1()
+        with open(file_path, 'rb') as f:
             while True:
                 segment = f.read(self.__UPLOAD_CHUNK_SIZE)
                 if not segment:
                     break
                 content_hash.update(segment)
         content_hash = content_hash.hexdigest().upper()
-        pre_hash = pre_hash.hexdigest()
 
         return UploadStreamInfo(
             content_hash=content_hash,
             content_hash_name='sha1',
-            pre_hash=pre_hash,
             proof_code=self._get_proof_code(file_path, file_size),
             proof_version='v1',
             size=file_size,
@@ -313,6 +323,10 @@ class Create(BaseAligo):
             if not isinstance(upload_info, dict):
                 raise ValueError(f'create 响应的 streams_upload_info 中缺少流 {key}')
             stream_part_list = upload_info.get('part_info_list') or []
+            if not stream_part_list:
+                # 该流已秒传或无需上传
+                self._auth.log.info(f'流无需上传(可能已秒传) {key}')
+                continue
             file_size = os.path.getsize(file_path)
             # 根据流自身大小和分片数量计算分片大小
             chunk_size = math.ceil(file_size / len(stream_part_list)) if stream_part_list else file_size
@@ -392,16 +406,29 @@ class Create(BaseAligo):
             video_key: self._get_stream_info(video_path),
         }
 
+        # 1. 秒传预检: 每个流仅携带 pre_hash
         body = CreateFileRequest(
             name=name,
             type='file',
             parent_file_id=parent_file_id,
             drive_id=drive_id,
             check_name_mode=check_name_mode,
-            streams_info=streams_info
+            streams_info={
+                image_key: self._get_stream_info(image_path, pre_hash_only=True),
+                video_key: self._get_stream_info(video_path, pre_hash_only=True),
+            }
         )
         response = self.post(ADRIVE_V2_FILE_CREATEWITHFOLDERS, body=body)
         part_info = self._result(response, CreateFileResponse, 201)
+
+        # 2. 若有流预检命中(pre_rapid_upload), 携带完整 content_hash/proof_code 重新 create
+        pre_streams_upload_info = part_info.streams_upload_info or {}
+        if isinstance(pre_streams_upload_info, dict) and any(
+                isinstance(v, dict) and v.get('pre_rapid_upload')
+                for v in pre_streams_upload_info.values()):
+            body.streams_info = streams_info
+            response = self.post(ADRIVE_V2_FILE_CREATEWITHFOLDERS, body=body)
+            part_info = self._result(response, CreateFileResponse, 201)
 
         if part_info.rapid_upload:
             self._auth.log.info(f'livp 文件秒传成功 {name}')
@@ -410,6 +437,11 @@ class Create(BaseAligo):
         if part_info.exist:
             self._auth.log.warning(f'文件已存在, 跳过 {name} {part_info.file_id}')
             return part_info
+
+        if not part_info.file_id:
+            raise ValueError(
+                f'create 响应中缺少 file_id, 请反馈: https://github.com/foyoux/aligo/issues/new '
+                f'response: {response.text}')
 
         return self._put_streams_data({image_key: image_path, video_key: video_path}, part_info)
 
