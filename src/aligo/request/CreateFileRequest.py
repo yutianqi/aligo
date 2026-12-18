@@ -1,8 +1,8 @@
 """..."""
 from dataclasses import dataclass, field
-from typing import List
+from typing import Dict, List
 
-from aligo.types import DatClass, UploadPartInfo
+from aligo.types import DatClass, UploadPartInfo, UploadStreamInfo
 from aligo.types.Enum import BaseFileType, BaseFileContentHashName, CheckNameMode
 
 
@@ -28,6 +28,7 @@ class CreateFileRequest(DatClass):
     meta: str = field(default=None, repr=False)
     part_info_list: List[UploadPartInfo] = field(default_factory=list, repr=False)
     pre_hash: str = field(default=None, repr=False)
+    streams_info: Dict[str, UploadStreamInfo] = field(default=None, repr=False)
     user_meta: str = field(default=None, repr=False)
     proof_code: str = field(default=None, repr=False)
     proof_version: str = field(default=None, repr=False)
@@ -36,3 +37,14 @@ class CreateFileRequest(DatClass):
         super().__post_init__()
         if isinstance(self.size, str) and self.size.isalnum():
             self.size = int(self.size)
+
+    def to_dict(self, ignore_none=False, recursive_ignore=True) -> dict:
+        """重写 to_dict, 以支持 streams_info 字典值中嵌套的 UploadStreamInfo 序列化"""
+        d = super().to_dict(ignore_none=ignore_none, recursive_ignore=recursive_ignore)
+        if d.get('streams_info'):
+            d['streams_info'] = {
+                k: v.to_dict(ignore_none=ignore_none, recursive_ignore=recursive_ignore)
+                if isinstance(v, UploadStreamInfo) else v
+                for k, v in d['streams_info'].items()
+            }
+        return d

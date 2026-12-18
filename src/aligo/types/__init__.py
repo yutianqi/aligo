@@ -31,6 +31,7 @@ from .ShareLinkSchema import ShareLinkSchema
 from .SystemTag import SystemTag
 from .Token import Token
 from .UploadPartInfo import UploadPartInfo
+from .UploadStreamInfo import UploadStreamInfo
 from .UserConfig import UserConfig
 from .VideoMedia import VideoMedia
 from .VideoMediaAudioStream import VideoMediaAudioStream
